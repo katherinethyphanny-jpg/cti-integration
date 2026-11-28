@@ -33,8 +33,29 @@ const ESTADOS = [
   "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
 ];
 
-function normalizar(texto) {
-  return String(texto ?? "")
+const VALORES_PADRAO = {
+  nivel_cliente: {
+    bronze: "Bronze",
+    prata: "Prata",
+    ouro: "Ouro",
+  },
+  segmento: {
+    automotivo: "Automotivo",
+    automotvo: "Automotivo",
+    plastico: "Plásticos",
+    plasticos: "Plásticos",
+    industria: "IND.",
+    ind: "IND.",
+    farmaceutico: "Farmacêutico",
+    moveis: "Móveis",
+    quimico: "Químico",
+    ceramica: "Cerâmica",
+    alimenticio: "Alimentício",
+  },
+};
+
+function normalizarCabecalho(valor) {
+  return String(valor ?? "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -42,53 +63,141 @@ function normalizar(texto) {
     .replace(/[\s-]+/g, "_");
 }
 
-function distancia(a, b) {
-  const matriz = Array.from(
-    { length: a.length + 1 },
-    () => []
-  );
-
-  for (let i = 0; i <= a.length; i++) matriz[i][0] = i;
-  for (let j = 0; j <= b.length; j++) matriz[0][j] = j;
-
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const custo = a[i - 1] === b[j - 1] ? 0 : 1;
-
-      matriz[i][j] = Math.min(
-        matriz[i - 1][j] + 1,
-        matriz[i][j - 1] + 1,
-        matriz[i - 1][j - 1] + custo
-      );
-    }
-  }
-
-  return matriz[a.length][b.length];
+function normalizarComparacao(valor) {
+  return String(valor ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]/g, "");
 }
 
-function sugerirValor(valor, referencias) {
-  const atual = normalizar(valor);
+function estaVazio(valor) {
+  return (
+    valor === null ||
+    valor === undefined ||
+    String(valor).trim() === ""
+  );
+}
 
-  let melhor = null;
-  let menorDistancia = Infinity;
+function criarProblema(
+  linha,
+  coluna,
+  valor,
+  mensagem,
+  sugestao,
+  tipo
+) {
+  return {
+    linha,
+    coluna,
+    valor: valor ?? "",
+    mensagem,
+    sugestao,
+    tipo,
+  };
+}
 
-  for (const referencia of referencias) {
-    const distanciaAtual = distancia(
-      atual,
-      normalizar(referencia)
+function dataValida(valor) {
+  if (valor instanceof Date) {
+    const ano = valor.getFullYear();
+
+    return (
+      !Number.isNaN(valor.getTime()) &&
+      ano >= 1990 &&
+      ano <= 2100
     );
-
-    if (distanciaAtual < menorDistancia) {
-      menorDistancia = distanciaAtual;
-      melhor = referencia;
-    }
   }
 
-  const limite = Math.max(1, Math.floor(atual.length * 0.2));
+  if (typeof valor === "number" && Number.isFinite(valor)) {
+    const data = XLSX.SSF.parse_date_code(valor);
 
-  return menorDistancia > 0 && menorDistancia <= limite
-    ? melhor
-    : null;
+    return Boolean(
+      data && data.y >= 1990 && data.y <= 2100
+    );
+  }
+
+  const texto = String(valor ?? "").trim();
+
+  let dia;
+  let mes;
+  let ano;
+
+  let match = texto.match(
+    /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/
+  );
+
+  if (match) {
+    dia = Number(match[1]);
+    mes = Number(match[2]);
+    ano = Number(match[3]);
+  } else {
+    match = texto.match(
+      /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/
+    );
+
+    if (!match) return false;
+
+    ano = Number(match[1]);
+    mes = Number(match[2]);
+    dia = Number(match[3]);
+  }
+
+  if (
+    ano < 1990 ||
+    ano > 2100 ||
+    mes < 1 ||
+    mes > 12 ||
+    dia < 1
+  ) {
+    return false;
+  }
+
+  const data = new Date(ano, mes - 1, dia);
+
+  return (
+    data.getFullYear() === ano &&
+    data.getMonth() === mes - 1 &&
+    data.getDate() === dia
+  );
+}
+
+function faturamentoValido(valor) {
+  if (typeof valor === "number") {
+    return Number.isFinite(valor) && valor >= 0;
+  }
+
+  const texto = String(valor ?? "")
+    .replace(/R\$/gi, "")
+    .replace(/\s/g, "")
+    .trim();
+
+  if (!texto) return true;
+
+  const brasileiro =
+    /^\d{1,3}(\.\d{3})*(,\d{1,2})?$|^\d+(,\d{1,2})?$/;
+
+  const internacional =
+    /^\d{1,3}(,\d{3})+(\.\d{1,2})?$|^\d+(\.\d{1,2})?$/;
+
+  if (
+    !brasileiro.test(texto) &&
+    !internacional.test(texto)
+  ) {
+    return false;
+  }
+
+  const convertido = texto.includes(",")
+    ? Number(texto.replace(/\./g, "").replace(",", "."))
+    : Number(texto.replace(/,/g, ""));
+
+  return Number.isFinite(convertido) && convertido >= 0;
+}
+
+function linhaEstaVazia(linha) {
+  return Object.entries(linha)
+    .filter(([chave]) => chave !== "_linha")
+    .every(([, valor]) => estaVazio(valor));
 }
 
 export const useUploadStore = defineStore("upload", {
@@ -123,10 +232,14 @@ export const useUploadStore = defineStore("upload", {
         return;
       }
 
-      const extensao = file.name.split(".").pop().toLowerCase();
+      const extensao = file.name
+        .split(".")
+        .pop()
+        .toLowerCase();
 
       if (!["xlsx", "xls"].includes(extensao)) {
-        this.erro = "Formato inválido. Selecione um arquivo Excel.";
+        this.erro =
+          "Formato inválido. Selecione um arquivo Excel.";
         return;
       }
 
@@ -150,172 +263,313 @@ export const useUploadStore = defineStore("upload", {
 
         const planilha = workbook.Sheets[nomePlanilha];
 
-        const linhas = XLSX.utils.sheet_to_json(planilha, {
+        const matriz = XLSX.utils.sheet_to_json(planilha, {
+          header: 1,
           defval: "",
-          raw: false,
+          raw: true,
+          blankrows: true,
         });
 
-        if (!linhas.length) {
+        if (matriz.length < 2) {
           this.erro = "A planilha não possui registros.";
           return;
         }
 
-        this.validarPlanilha(linhas);
+        this.validarPlanilha(matriz);
+
       } catch (error) {
         console.error(error);
         this.erro = "Não foi possível ler a planilha.";
+
       } finally {
         this.carregando = false;
       }
     },
 
-    validarPlanilha(linhas) {
-      const cabecalhos = Object.keys(linhas[0] || {});
+    validarPlanilha(matriz) {
+      this.problemas = [];
+      this.dados = [];
+      this.dadosValidos = [];
+
+      const cabecalhosOriginais = (matriz[0] || [])
+        .map((item) => String(item ?? "").trim());
 
       const mapaColunas = {};
+      const colunasEncontradas = new Set();
 
-      cabecalhos.forEach((cabecalho) => {
-        const nome = normalizar(cabecalho);
+      cabecalhosOriginais.forEach((cabecalho, indice) => {
+        if (!cabecalho) return;
 
-        const colunaCorreta = COLUNAS_ESPERADAS.find(
-          (esperada) => esperada === nome
-        );
+        const nome = normalizarCabecalho(cabecalho);
 
-        if (colunaCorreta) {
-          mapaColunas[cabecalho] = colunaCorreta;
+        let colunaCorreta = COLUNAS_ESPERADAS.includes(nome)
+          ? nome
+          : null;
+
+        if (!colunaCorreta) {
+          const semSeparadores = nome.replace(/_/g, "");
+
+          colunaCorreta = COLUNAS_ESPERADAS.find(
+            (coluna) =>
+              coluna.replace(/_/g, "") === semSeparadores
+          ) || null;
+        }
+
+        if (!colunaCorreta) {
+          this.problemas.push(
+            criarProblema(
+              1,
+              cabecalho,
+              cabecalho,
+              "Nome de coluna não reconhecido.",
+              "Confira os nomes das colunas da planilha.",
+              "digitacao"
+            )
+          );
           return;
         }
 
-        const sugestao = sugerirValor(
-          nome,
-          COLUNAS_ESPERADAS
-        );
-
-        if (sugestao) {
-          this.problemas.push({
-            linha: 1,
-            coluna: cabecalho,
-            valor: cabecalho,
-            mensagem: "Nome de coluna incorreto.",
-            sugestao: `Altere para: ${sugestao}`,
-          });
-
-          mapaColunas[cabecalho] = sugestao;
+        if (colunasEncontradas.has(colunaCorreta)) {
+          this.problemas.push(
+            criarProblema(
+              1,
+              cabecalho,
+              cabecalho,
+              "Cabeçalho duplicado.",
+              "Mantenha apenas uma coluna com esse nome.",
+              "duplicidade"
+            )
+          );
+          return;
         }
+
+        mapaColunas[indice] = colunaCorreta;
+        colunasEncontradas.add(colunaCorreta);
       });
 
-      const colunasEncontradas = Object.values(mapaColunas);
-
       COLUNAS_ESPERADAS.forEach((coluna) => {
-        if (!colunasEncontradas.includes(coluna)) {
-          this.problemas.push({
-            linha: 1,
-            coluna,
-            valor: "",
-            mensagem: "Coluna obrigatória não encontrada.",
-            sugestao: `Adicione a coluna: ${coluna}`,
-          });
+        if (!colunasEncontradas.has(coluna)) {
+          this.problemas.push(
+            criarProblema(
+              1,
+              coluna,
+              "",
+              "Coluna obrigatória não encontrada.",
+              `Adicione a coluna "${coluna}".`,
+              "vazio"
+            )
+          );
         }
       });
 
       const registros = [];
 
-      linhas.forEach((linhaOriginal, indice) => {
+      matriz.slice(1).forEach((valoresOriginais, indice) => {
+        const numeroLinha = indice + 2;
+
         const linha = {};
 
-        Object.entries(linhaOriginal).forEach(([chave, valor]) => {
-          const coluna = mapaColunas[chave];
+        COLUNAS_ESPERADAS.forEach((coluna) => {
+          linha[coluna] = "";
+        });
+
+        valoresOriginais.forEach((valor, indiceColuna) => {
+          const coluna = mapaColunas[indiceColuna];
 
           if (coluna) {
             linha[coluna] = valor;
           }
         });
 
-        const valores = Object.values(linha);
+        linha._linha = numeroLinha;
 
-        if (valores.every((valor) => String(valor).trim() === "")) {
+        if (linhaEstaVazia(linha)) {
+          this.problemas.push(
+            criarProblema(
+              numeroLinha,
+              "Linha completa",
+              "",
+              "Linha totalmente em branco.",
+              "Remova a linha vazia da planilha.",
+              "vazio"
+            )
+          );
+
+          this.dados.push(linha);
           return;
         }
 
-        const numeroLinha = indice + 2;
+        this.dados.push(linha);
+
         const problemasAntes = this.problemas.length;
 
         CAMPOS_OBRIGATORIOS.forEach((campo) => {
-          if (!String(linha[campo] ?? "").trim()) {
-            this.problemas.push({
-              linha: numeroLinha,
-              coluna: campo,
-              valor: "",
-              mensagem: "Campo obrigatório vazio.",
-              sugestao: `Preencha o campo ${campo}.`,
-            });
+          if (estaVazio(linha[campo])) {
+            this.problemas.push(
+              criarProblema(
+                numeroLinha,
+                campo,
+                "",
+                "Campo obrigatório vazio.",
+                `Preencha o campo "${campo}".`,
+                "vazio"
+              )
+            );
           }
         });
 
-        const data = linha.data_contratacao;
-
-        if (data) {
-          const dataValida =
-            /^\d{2}\/\d{2}\/\d{4}$/.test(String(data)) ||
-            /^\d{4}-\d{2}-\d{2}$/.test(String(data));
-
-          if (!dataValida && isNaN(Date.parse(data))) {
-            this.problemas.push({
-              linha: numeroLinha,
-              coluna: "data_contratacao",
-              valor: data,
-              mensagem: "Data inválida.",
-              sugestao: "Informe uma data válida, como 15/03/2026.",
-            });
-          }
-        }
-
-        const faturamento = String(
-          linha.faturamento_anual ?? ""
-        ).trim();
-
-        if (faturamento) {
-          const numero = Number(
-            faturamento
-              .replace(/\./g, "")
-              .replace(",", ".")
-              .replace(/[R$\s]/g, "")
+        if (
+          !estaVazio(linha.data_contratacao) &&
+          !dataValida(linha.data_contratacao)
+        ) {
+          this.problemas.push(
+            criarProblema(
+              numeroLinha,
+              "data_contratacao",
+              linha.data_contratacao,
+              "Data inválida ou inexistente.",
+              "Informe uma data real no formato DD/MM/AAAA ou AAAA-MM-DD.",
+              "data"
+            )
           );
-
-          if (!Number.isFinite(numero) || numero < 0) {
-            this.problemas.push({
-              linha: numeroLinha,
-              coluna: "faturamento_anual",
-              valor: faturamento,
-              mensagem: "Faturamento inválido.",
-              sugestao: "Informe um valor numérico válido.",
-            });
-          }
         }
 
-        const uf = String(linha.uf ?? "").trim().toUpperCase();
+        if (
+          !estaVazio(linha.faturamento_anual) &&
+          !faturamentoValido(linha.faturamento_anual)
+        ) {
+          this.problemas.push(
+            criarProblema(
+              numeroLinha,
+              "faturamento_anual",
+              linha.faturamento_anual,
+              "Faturamento em formato inválido.",
+              "Informe um valor numérico válido.",
+              "digitacao"
+            )
+          );
+        }
+
+        const uf = String(linha.uf ?? "")
+          .trim()
+          .toUpperCase();
 
         if (uf && !ESTADOS.includes(uf)) {
-          const sugestao = sugerirValor(uf, ESTADOS);
-
-          this.problemas.push({
-            linha: numeroLinha,
-            coluna: "uf",
-            valor: uf,
-            mensagem: "Sigla de estado inválida.",
-            sugestao: sugestao
-              ? `Você quis dizer ${sugestao}?`
-              : "Informe uma sigla de estado válida.",
-          });
+          this.problemas.push(
+            criarProblema(
+              numeroLinha,
+              "uf",
+              linha.uf,
+              "Sigla de estado inválida.",
+              "Informe uma sigla oficial de estado brasileiro.",
+              "digitacao"
+            )
+          );
         }
+
+        ["nivel_cliente", "segmento"].forEach((campo) => {
+          if (estaVazio(linha[campo])) return;
+
+          const chave = normalizarComparacao(linha[campo]);
+
+          const padrao = VALORES_PADRAO[campo]?.[chave];
+
+          if (
+            padrao &&
+            String(linha[campo]).trim() !== padrao
+          ) {
+            this.problemas.push(
+              criarProblema(
+                numeroLinha,
+                campo,
+                linha[campo],
+                "Valor fora da grafia padronizada.",
+                `Verifique se o valor correto é "${padrao}".`,
+                "digitacao"
+              )
+            );
+
+          } else if (
+            campo === "nivel_cliente" &&
+            !["bronze", "prata", "ouro"].includes(chave)
+          ) {
+            this.problemas.push(
+              criarProblema(
+                numeroLinha,
+                campo,
+                linha[campo],
+                "Nível de cliente não reconhecido.",
+                "Use Bronze, Prata ou Ouro, ou confirme o domínio permitido.",
+                "digitacao"
+              )
+            );
+          }
+        });
+
+        Object.entries(linha).forEach(([campo, valor]) => {
+          if (
+            campo === "_linha" ||
+            estaVazio(valor) ||
+            typeof valor !== "string"
+          ) {
+            return;
+          }
+
+          if (valor !== valor.trim()) {
+            this.problemas.push(
+              criarProblema(
+                numeroLinha,
+                campo,
+                valor,
+                "O valor contém espaços extras no início ou no fim.",
+                "Remova os espaços excedentes.",
+                "digitacao"
+              )
+            );
+          }
+        });
 
         if (this.problemas.length === problemasAntes) {
           registros.push(linha);
         }
       });
 
-      this.dados = linhas;
-      this.dadosValidos = registros;
+      // Identificação de possíveis clientes duplicados.
+      const primeiraOcorrenciaNome = new Map();
+
+      this.dados.forEach((linha) => {
+        if (linhaEstaVazia(linha)) return;
+
+        const nome = normalizarComparacao(linha.nome_cliente);
+
+        if (!nome) return;
+
+        if (primeiraOcorrenciaNome.has(nome)) {
+          const linhaOriginal = primeiraOcorrenciaNome.get(nome);
+
+          this.problemas.push(
+            criarProblema(
+              linha._linha,
+              "nome_cliente",
+              linha.nome_cliente,
+              `Possível cliente duplicado: nome semelhante ao da linha ${linhaOriginal}.`,
+              "Compare código, cidade, data e demais dados antes de excluir ou unir os registros.",
+              "duplicidade"
+            )
+          );
+
+        } else {
+          primeiraOcorrenciaNome.set(nome, linha._linha);
+        }
+      });
+
+      const linhasComProblema = new Set(
+        this.problemas.map((p) => p.linha)
+      );
+
+      this.dadosValidos = this.dados.filter(
+        (linha) => !linhasComProblema.has(linha._linha)
+      );
     },
   },
 });
