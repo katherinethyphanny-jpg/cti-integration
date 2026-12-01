@@ -9,6 +9,6 @@ RUN mvn -q clean package -DskipTests
 # Etapa 2: imagem leve só com o Java para rodar o .jar
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=build /app/target/cti-provedor-api.jar app.jar
+COPY --from=build /app/target/ctiinsights-0.0.1-SNAPSHOT.jar app.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
