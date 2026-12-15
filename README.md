@@ -23,9 +23,9 @@ Aplicação web para validação e análise das planilhas comerciais da **Proved
 
 | Serviço | Endereço |
 |---|---|
-| Aplicação (front-end) | Aguardando conclusão do projeto |
-| API (back-end) | Aguardando conclusão do projeto |
-| Serviço de dados (Python) |https://cti-python-s4ui.onrender.com|
+| Aplicação (front-end) | https://cti-web-j2qe.onrender.com |
+| API (back-end) | https://cti-api-19io.onrender.com |
+| Serviço de dados (Python) |https://cti-etl.onrender.com|
 
 ---
 
