@@ -13,7 +13,7 @@ COLUNAS = [                                                                     
     "codigo_cliente", "nome_cliente", "consultor", "segmento", "nivel_cliente",     # (continuação)
     "faturamento_anual", "servicos_contratados", "data_contratacao", "cidade", "uf",  # (continuação)
 ]                                                                                   # fecha o bloco
-OBRIGATORIAS = COLUNAS[:8]                                                          # as 8 primeiras são obrigatórias
+OBRIGATORIAS = [c for c in COLUNAS[:8] if c != "servicos_contratados"]              # obrigatórias (serviços são opcionais, como no backend)
 
 # Chave = texto sem acento, minúsculo e sem pontuação (veja _simples). Valor = nome padronizado.
 SEGMENTOS = {                                                                       # dicionário: texto simplificado -> nome oficial do segmento
@@ -23,7 +23,12 @@ SEGMENTOS = {                                                                   
     "saude": "Saúde",                                                               # Saúde
     "edu": "Educação", "educacao": "Educação",                                      # Educação
     "tec": "Tecnologia", "ti": "Tecnologia", "tecnologia": "Tecnologia",            # Tecnologia
-}                                                                                   # fecha o bloco
+    "automotivo": "Automotivo", "automotvo": "Automotivo",                          # Automotivo (inclui erro de digitação comum)
+    "plastico": "Plásticos", "plasticos": "Plásticos",                              # Plásticos
+    "farmaceutico": "Farmacêutico", "farma": "Farmacêutico",                        # Farmacêutico
+    "moveis": "Móveis", "quimico": "Químico", "ceramica": "Cerâmica",              # Móveis, Químico e Cerâmica
+    "alimenticio": "Alimentício", "alimentos": "Alimentício",                       # Alimentício
+}                                                                                 # fecha o bloco
 SERVICOS = {                                                                        # dicionário: nome simplificado -> nome oficial do serviço
     "internet dedicada": "Internet Dedicada",                                       # Internet Dedicada
     "link empresarial": "Link Empresarial",                                         # Link Empresarial
@@ -32,7 +37,8 @@ SERVICOS = {                                                                    
     "mpls": "MPLS",                                                                 # MPLS
     "cloud": "Cloud",                                                               # Cloud
 }                                                                                   # fecha o bloco
-NIVEIS = {"A", "B", "C"}                                                            # níveis aceitos
+NIVEIS = {"a": "A", "b": "B", "c": "C",                                            # níveis aceitos: A/B/C...
+          "bronze": "Bronze", "prata": "Prata", "ouro": "Ouro"}                    # ...ou Bronze/Prata/Ouro (mesma regra do backend)
 PARTICULAS = {"de", "da", "do", "das", "dos", "e"}                                  # palavras que ficam em minúsculo no nome
 
 
@@ -167,7 +173,7 @@ def tratar(bruto: pd.DataFrame) -> ResultadoTransformacao:                      
 
     df["codigo_cliente"] = _aplicar(df["codigo_cliente"], lambda x: x.upper() if x else x)  # código em maiúsculas
     df["consultor"] = _aplicar(df["consultor"], titulo)                             # consultor em formato Título
-    df["nivel_cliente"] = _aplicar(df["nivel_cliente"], lambda x: x.upper() if x else x)  # nível em maiúsculas
+    df["nivel_cliente"] = _aplicar(df["nivel_cliente"], lambda x: NIVEIS.get(_simples(x), x) if x else x)  # nível padronizado (a -> A, ouro -> Ouro)
     df["uf"] = _aplicar(df["uf"], lambda x: x.upper() if x and len(x) == 2 and x.isalpha() else None)  # UF em maiúsculas (ou None se inválida)
     df["servicos"] = _aplicar(df["servicos_contratados"], padronizar_servicos)      # serviços viram lista
 
@@ -179,13 +185,10 @@ def tratar(bruto: pd.DataFrame) -> ResultadoTransformacao:                      
     motivos: list[list[str]] = [[] for _ in range(len(df))]                         # lista de motivos de recusa de cada linha
     for i, row in df.iterrows():                                                    # para cada linha
         for c in OBRIGATORIAS:                                                      # para cada coluna obrigatória
-            vazio = (not row["servicos"]) if c == "servicos_contratados" else _vazio(row[c])  # serviços: lista vazia conta como vazio
-            if vazio:                                                               # se está vazio
+            if _vazio(row[c]):                                                      # se está vazio
                 motivos[i].append(f"{c}: vazio ou inválido")                        # anota o motivo
-        if i in desconhecidos_idx:                                                  # segmento desconhecido?
-            motivos[i].append(f"segmento: '{row['segmento_original']}' não reconhecido")  # anota o motivo
-        if not _vazio(row["nivel_cliente"]) and row["nivel_cliente"] not in NIVEIS:  # nível fora de A, B, C?
-            motivos[i].append(f"nivel_cliente: '{row['nivel_cliente']}' fora de A/B/C")  # anota o motivo
+        if not _vazio(row["nivel_cliente"]) and row["nivel_cliente"] not in NIVEIS.values():  # nível fora do domínio?
+            motivos[i].append(f"nivel_cliente: '{row['nivel_cliente']}' fora de A/B/C ou Bronze/Prata/Ouro")  # anota o motivo
         if not _vazio(row["faturamento_anual"]) and row["faturamento_anual"] < 0:   # faturamento negativo?
             motivos[i].append("faturamento_anual: negativo")                        # anota o motivo
     duplicado = df["codigo_cliente"].notna() & df["codigo_cliente"].duplicated(keep="first")  # código repetido (mantém o primeiro)
@@ -214,7 +217,14 @@ def tratar(bruto: pd.DataFrame) -> ResultadoTransformacao:                      
         for r in contagem.sort_values(["segmento", "ocorrencias"], ascending=[True, False]).itertuples()  # ordenado por segmento
     ]                                                                               # fim da lista
 
-    avisos: list[str] = []                                                          # lista de avisos (vazia por enquanto)
+    # Segmento fora do dicionário NÃO recusa a linha: vira formato Título e gera um aviso.
+    desconhecidos = sorted({str(df.at[i, "segmento"]) for i in desconhecidos_idx if not recusada[i]})  # nomes não reconhecidos
+    avisos: list[str] = []                                                          # lista de avisos de qualidade
+    if desconhecidos:                                                               # se houve segmento novo
+        avisos.append("Segmentos fora do dicionário (mantidos como vieram): " + ", ".join(desconhecidos) + ".")  # avisa quais
+    sem_servico = int(sum(1 for i in df.index if not recusada[i] and not df.at[i, "servicos"]))  # clientes sem serviço informado
+    if sem_servico:                                                                 # se houver
+        avisos.append(f"{sem_servico} cliente(s) sem serviços contratados informados.")  # avisa
 
     tratado = df[~recusada].copy()                                                  # tratado = só as linhas boas
     tratado["faturamento_anual"] = tratado["faturamento_anual"].astype(float)       # faturamento como número decimal

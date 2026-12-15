@@ -1,0 +1,19 @@
+# Segredos
+.env
+.env.local
+
+# Builds e dependências
+node_modules/
+dist/
+target/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editores / sistema
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log

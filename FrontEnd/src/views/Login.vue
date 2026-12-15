@@ -1,143 +1,95 @@
-<template>
-  <div class="min-h-screen bg-white text-slate-800">
-    <header class="border-b border-slate-200">
-      <nav class="mx-auto flex h-20 max-w-6xl items-center px-6">
-        <div class="flex items-end gap-1 mr-3">
-          <span class="h-3 w-1.5 rounded-sm bg-orange-300"></span>
-          <span class="h-5 w-1.5 rounded-sm bg-orange-400"></span>
-          <span class="h-7 w-1.5 rounded-sm bg-orange-500"></span>
-        </div>
-
-        <span class="text-xl font-semibold text-slate-800">
-          Insights Estratégicos
-        </span>
-      </nav>
-    </header>
-
-    <main class="flex min-h-[calc(100vh-80px)] items-center justify-center px-6 py-12">
-      <div class="w-full max-w-md">
-        <div class="text-center">
-          <span class="inline-block rounded-full bg-orange-50 px-4 py-2 text-sm font-medium text-orange-600">
-            Acesso à plataforma
-          </span>
-
-          <h1 class="mt-6 text-3xl font-bold text-slate-900 md:text-4xl">
-            Bem-vindo de volta
-          </h1>
-
-          <p class="mt-3 text-sm leading-6 text-slate-500">
-            Acesse sua conta para continuar.
-          </p>
-        </div>
-
-        <div class="mt-8 rounded-xl border border-slate-200 bg-white p-6 shadow-sm md:p-8">
-          <form class="space-y-5" @submit.prevent="entrar">
-            <div>
-              <label for="email" class="mb-2 block text-sm font-medium text-slate-700">
-                E-mail
-              </label>
-
-              <input
-                id="email"
-                v-model="email"
-                type="email"
-                required
-                placeholder="Digite seu e-mail"
-                class="w-full rounded-lg border border-slate-200 px-4 py-3 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
-              />
-            </div>
-
-            <div>
-              <label for="senha" class="mb-2 block text-sm font-medium text-slate-700">
-                Senha
-              </label>
-
-              <input
-                id="senha"
-                v-model="senha"
-                type="password"
-                required
-                placeholder="Digite sua senha"
-                class="w-full rounded-lg border border-slate-200 px-4 py-3 text-sm outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
-              />
-            </div>
-
-            <p v-if="erro" class="text-sm text-red-500">
-              {{ erro }}
-            </p>
-
-            <button
-              type="submit"
-              :disabled="carregando"
-              class="w-full rounded-lg bg-orange-500 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-orange-600 disabled:opacity-60"
-            >
-              {{ carregando ? "Entrando..." : "Entrar" }}
-            </button>
-          </form>
-
-          <div class="mt-6 border-t border-slate-100 pt-6 text-center">
-            <p class="text-sm text-slate-500">
-              Ainda não possui uma conta?
-
-              <router-link
-                to="/cadastro"
-                class="font-semibold text-orange-500 hover:text-orange-600"
-              >
-                Criar conta
-              </router-link>
-            </p>
-          </div>
-        </div>
-      </div>
-    </main>
-  </div>
-</template>
-
 <script setup>
-import { ref } from "vue";
-import { useRouter } from "vue-router";
-import api from "@/services/api";
+import { onBeforeUnmount, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
+import { mensagemDeErro } from "@/services/api";
+import AlertMessage from "@/components/AlertMessage.vue";
 
+const auth = useAuthStore();
 const router = useRouter();
+const route = useRoute();
 
 const email = ref("");
 const senha = ref("");
+const mostrarSenha = ref(false);
 const erro = ref("");
 const carregando = ref(false);
+const demorando = ref(false);
+let timer = null;
 
 async function entrar() {
   erro.value = "";
-
   if (!email.value || !senha.value) {
     erro.value = "Preencha o e-mail e a senha.";
     return;
   }
-
-  if (!email.value.includes("@")) {
-    erro.value = "Digite um e-mail válido.";
-    return;
-  }
-
   carregando.value = true;
-
+  timer = setTimeout(() => (demorando.value = true), 5000);
   try {
-    const { data } = await api.post("/api/auth/login", {
-      email: email.value,
-      senha: senha.value,
-    });
-
-    localStorage.setItem("token", data.token);
-    localStorage.setItem(
-      "usuario",
-      JSON.stringify({ nome: data.nome, perfil: data.perfil })
-    );
-
-    router.push("/upload");
+    await auth.login(email.value, senha.value);
+    const voltar = typeof route.query.voltar === "string" && route.query.voltar.startsWith("/") ? route.query.voltar : "/dashboard";
+    router.replace(voltar);
   } catch (e) {
-    erro.value =
-      e.response?.data?.erro || "Servidor indisponível. Tente novamente.";
+    erro.value = mensagemDeErro(e, "Não foi possível entrar. Tente novamente.");
   } finally {
+    clearTimeout(timer);
     carregando.value = false;
+    demorando.value = false;
   }
 }
+
+onBeforeUnmount(() => clearTimeout(timer));
 </script>
+
+<template>
+  <section class="container-app flex min-h-[calc(100dvh-8rem)] items-center justify-center py-10 sm:py-12">
+    <div class="w-full max-w-md">
+      <div class="text-center">
+        <span class="badge px-4 py-2 text-sm">Acesso à plataforma</span>
+        <h1 class="mt-6 text-3xl font-bold text-slate-900 md:text-4xl">Bem-vindo de volta</h1>
+        <p class="mt-3 text-sm leading-6 text-slate-500">Acesse sua conta para continuar.</p>
+      </div>
+
+      <div class="mt-8 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+        <AlertMessage v-if="route.query.expirou" tipo="aviso" class="mb-5">Sua sessão expirou. Entre novamente.</AlertMessage>
+
+        <form class="space-y-5" novalidate @submit.prevent="entrar">
+          <div>
+            <label for="email" class="rotulo">E-mail</label>
+            <input id="email" v-model="email" type="email" autocomplete="email" inputmode="email" required placeholder="Digite seu e-mail" class="input" />
+          </div>
+
+          <div>
+            <label for="senha" class="rotulo">Senha</label>
+            <div class="relative">
+              <input
+                id="senha"
+                v-model="senha"
+                :type="mostrarSenha ? 'text' : 'password'"
+                autocomplete="current-password"
+                required
+                placeholder="Digite sua senha"
+                class="input pr-20"
+              />
+              <button type="button" class="absolute inset-y-0 right-0 px-4 text-xs font-medium text-slate-500 hover:text-orange-600" @click="mostrarSenha = !mostrarSenha">
+                {{ mostrarSenha ? "Ocultar" : "Mostrar" }}
+              </button>
+            </div>
+          </div>
+
+          <AlertMessage v-if="erro">{{ erro }}</AlertMessage>
+          <AlertMessage v-if="demorando" tipo="info">O servidor está acordando, isso pode levar até 1 minuto...</AlertMessage>
+
+          <button type="submit" :disabled="carregando" class="btn-primario w-full py-3.5">
+            {{ carregando ? "Entrando..." : "Entrar" }}
+          </button>
+        </form>
+
+        <div class="mt-6 border-t border-slate-100 pt-6 text-center text-sm text-slate-500">
+          Ainda não possui uma conta?
+          <RouterLink to="/cadastro" class="font-semibold text-orange-500 hover:text-orange-600">Criar conta</RouterLink>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

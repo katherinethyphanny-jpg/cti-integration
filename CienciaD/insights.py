@@ -24,9 +24,9 @@ def gerar_insights(resumo, por_segmento, por_nivel, por_consultor, por_servico, 
     elif resumo["media"] and resumo["mediana"]:                                     # senão, se são parecidas
         ins.append(f"Média ({brl(resumo['media'])}) e mediana ({brl(resumo['mediana'])}) são próximas: a carteira é equilibrada.")  # frase de equilíbrio
 
-    a = next((n for n in por_nivel if n["nivel"] == "A"), None)                     # procura o nível A
+    a = next((n for n in por_nivel if n["nivel"] in ("A", "Ouro")), None)          # procura o nível mais alto (A ou Ouro)
     if a:                                                                           # se existe
-        ins.append(f"Os {a['clientes']} clientes nível A representam {_virg(a['percentualFaturamento'])}% do faturamento total, "  # frase do nível A
+        ins.append(f"Os {a['clientes']} clientes nível {a['nivel']} representam {_virg(a['percentualFaturamento'])}% do faturamento total, "  # frase do nível A
                    f"com apenas {_virg(a['percentual'])}% dos clientes.")           # (continuação)
 
     maior = max(por_consultor, key=lambda c: c["faturamentoTotal"])                 # consultor com maior faturamento

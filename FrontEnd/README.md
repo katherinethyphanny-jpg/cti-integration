@@ -1,5 +1,20 @@
-# Vue 3 + Vite
+# Frontend — Vue 3 + Pinia + Tailwind
 
-This template should help get you started developing with Vue 3 in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+```bash
+npm install
+cp .env.example .env    # VITE_API_URL = endereço do backend Java
+npm run dev             # http://localhost:5173
+npm run build           # gera dist/
+```
 
-Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://vuejs.org/guide/scaling-up/tooling.html#ide-support).
+## Estrutura
+```
+src/
+  stores/      Pinia: auth (sessão), upload (leitura/validação da planilha),
+               dashboard (dados, filtros e agregações), admin (aprovação de cadastros)
+  services/    api.js (axios + token + tratamento de 401)
+  components/  cabeçalho responsivo, cards, alertas e gráficos (SVG/CSS, sem biblioteca)
+  views/       telas
+  utils/       formatação de moeda, número e data
+```
+Deploy: veja `../DEPLOY.md`.

@@ -1,43 +1,38 @@
-import { createRouter, createWebHistory } from 'vue-router'
-import HomePrincipal from '../views/HomePrincipal.vue'
-import Login from '../views/Login.vue'
-import Upload from '../views/Upload.vue'
-import Cadastro from '../views/Cadastro.vue'
-import Dashboard from '../views/Dashboard.vue'
-import Relatorios from '../views/Relatorios.vue'
-import AprovacaoCadastros from '../views/AprovacaoCadastros.vue'
+import { createRouter, createWebHistory } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
+  scrollBehavior: (to, _from, salvo) => salvo ?? (to.hash ? { el: to.hash, behavior: "smooth" } : { top: 0 }),
   routes: [
-    { path: '/', name: 'home', component: HomePrincipal },
-    { path: '/login', name: 'login', component: Login },
-    { path: '/cadastro', name: 'cadastro', component: Cadastro },
-    { path: '/upload', name: 'upload', component: Upload, meta: { exigeLogin: true } },
-    { path: '/dashboard', name: 'dashboard', component: Dashboard, meta: { exigeLogin: true } },
-    { path: '/relatorios', name: 'relatorios', component: Relatorios, meta: { exigeLogin: true } },
+    { path: "/", name: "home", component: () => import("@/views/HomePrincipal.vue"), meta: { titulo: "Início" } },
+    { path: "/login", name: "login", component: () => import("@/views/Login.vue"), meta: { titulo: "Entrar", soVisitante: true } },
+    { path: "/cadastro", name: "cadastro", component: () => import("@/views/Cadastro.vue"), meta: { titulo: "Criar conta", soVisitante: true } },
+    { path: "/upload", name: "upload", component: () => import("@/views/Upload.vue"), meta: { titulo: "Importar planilha", exigeLogin: true } },
+    { path: "/dashboard", name: "dashboard", component: () => import("@/views/Dashboard.vue"), meta: { titulo: "Dashboard", exigeLogin: true } },
+    { path: "/relatorios", name: "relatorios", component: () => import("@/views/Relatorios.vue"), meta: { titulo: "Relatórios", exigeLogin: true } },
     {
-      path: '/admin/cadastros',
-      name: 'admin-cadastros',
-      component: AprovacaoCadastros,
-      meta: { exigeLogin: true, exigeAdmin: true }
-    }
-  ]
-})
+      path: "/admin/cadastros",
+      name: "admin-cadastros",
+      component: () => import("@/views/AprovacaoCadastros.vue"),
+      meta: { titulo: "Aprovar cadastros", exigeLogin: true, exigeAdmin: true },
+    },
+    { path: "/:caminho(.*)*", name: "nao-encontrado", component: () => import("@/views/NaoEncontrado.vue"), meta: { titulo: "Página não encontrada" } },
+  ],
+});
 
 router.beforeEach((to) => {
-  const token = localStorage.getItem('token')
-
-  let usuario = null
-  try {
-    usuario = JSON.parse(localStorage.getItem('usuario') || 'null')
-  } catch {
-    usuario = null
+  const auth = useAuthStore();
+  if (to.meta.exigeLogin && !auth.estaLogado) {
+    if (auth.token) auth.sair(); // token expirado
+    return { name: "login", query: { voltar: to.fullPath } };
   }
-  const ehAdmin = String(usuario?.perfil || '').toUpperCase().includes('ADMIN')
+  if (to.meta.exigeAdmin && !auth.ehAdmin) return { name: "dashboard" };
+  if (to.meta.soVisitante && auth.estaLogado) return { name: "dashboard" };
+});
 
-  if (to.meta.exigeLogin && !token) return '/login'
-  if (to.meta.exigeAdmin && !ehAdmin) return '/dashboard'
-})
+router.afterEach((to) => {
+  document.title = to.meta.titulo ? `${to.meta.titulo} · Insights Estratégicos` : "Insights Estratégicos";
+});
 
-export default router
+export default router;

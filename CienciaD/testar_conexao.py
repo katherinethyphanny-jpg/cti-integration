@@ -11,7 +11,7 @@ try:  # tenta conectar
             lotes = conexao.execute(text("SELECT COUNT(*) FROM upload_lote")).scalar()  # conta quantos lotes existem
             print("Lotes no banco:", lotes)  # mostra quantos lotes já foram enviados
         except Exception:  # a tabela ainda não existe
-            print("As tabelas ainda não foram criadas. Rode o backend uma vez (mvn spring-boot:run) e teste de novo.")  # explica o que fazer
+            print("As tabelas ainda não foram criadas. Ligue a API uma vez (uvicorn api:app) e teste de novo.")  # explica o que fazer
 except Exception as erro:  # se não conectou:
-    print("Não conectou. Confira o .env e o firewall do Azure (seu IP precisa estar liberado).")  # dica de onde olhar
+    print("Não conectou. Confira o .env (DATABASE_URL ou DB_HOST...) e se o banco aceita conexões do seu IP.")  # dica de onde olhar
     print("Detalhe:", str(erro).splitlines()[0])  # mostra só a primeira linha do erro

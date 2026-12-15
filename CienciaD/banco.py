@@ -1,105 +1,176 @@
-"""Banco: GRAVA no PostgreSQL (Azure) os clientes, contratos e o JSON do dashboard. As linhas chegam do backend."""
+"""Banco: cria as tabelas (se não existirem) e GRAVA no PostgreSQL os clientes, contratos e o JSON do dashboard.
 
-# --- BLOCO 1: IMPORTAÇÕES DE BIBLIOTECAS ---
-# Importamos ferramentas para manipulação de textos JSON, registro de logs, datas e manipulação de banco de dados SQL.
-from __future__ import annotations                                    # Recurso do Python para aceitar tipos mais flexíveis nas dicas de código
-import json                                                           # json: converte dicionários do Python em formato de texto JSON (e vice-versa)
-import logging                                                        # logging: escreve mensagens e alertas no terminal do sistema
-from datetime import datetime, timezone                               # datetime e timezone: manipulam data e hora no padrão UTC (sem fuso horário)
+As linhas chegam do backend Java. O backend só LÊ estas tabelas (GET /api/dashboard).
+"""
+from __future__ import annotations
 
-import pandas as pd                                                   # pandas: biblioteca usada para lidar com tabelas de dados (DataFrames)
-from sqlalchemy import create_engine, text                            # SQLAlchemy: create_engine abre a conexão com o banco; text executa comandos SQL
-from sqlalchemy.engine import Connection, Engine                      # Tipos especiais do SQLAlchemy usados apenas para indicar os tipos dos dados
+import json                                                           # json: converte dicionários em texto JSON
+import logging                                                        # logging: mensagens no terminal
+from datetime import datetime, timezone                               # data e hora em UTC
 
-from config import database_url                                       # config: carrega a função que busca o endereço secreto do banco no arquivo .env
+import pandas as pd                                                   # pandas: tabelas de dados
+from sqlalchemy import create_engine, text                            # create_engine abre a conexão; text executa SQL
+from sqlalchemy.engine import Engine
 
-log = logging.getLogger("analytics")                                  # Cria o registrador de logs específico para acompanhar o salvamento no banco
+from config import database_url                                       # endereço do banco (variáveis de ambiente)
 
-
-# --- BLOCO 2: CONEXÃO E GERENCIAMENTO DE DATA/HORA ---
-# Funções utilitárias para abrir a porta de comunicação com o Azure e padronizar o horário UTC.
-def criar_engine() -> Engine:                                         # criar_engine: abre e retorna a "porta" de conexão com o banco PostgreSQL no Azure
-    return create_engine(database_url(), pool_pre_ping=True)          # pool_pre_ping testa se a conexão ainda está viva antes de usá-la
-
-def agora_utc() -> datetime:                                          # agora_utc: pega a data e hora atual no padrão UTC
-    """O Spring Boot grava TIMESTAMP em UTC (sem fuso); fazemos o mesmo."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)            # Remove a informação de fuso horário para o PostgreSQL salvar sem conflitos
+log = logging.getLogger("analytics")
 
 
-# --- BLOCO 3: CRIAÇÃO E CONTROLE DO LOTE DE UPLOAD ---
-# Funções para registrar na tabela 'upload_lote' o início do processamento ou marcar erros caso algo falhe.
-def criar_lote(engine: Engine, arquivo_nome: str, recebidas: int,       # criar_lote: o PYTHON cria o lote (o Java envia, mas o Python registra o andamento)
-               invalidas: int, validas: int, com_aviso: int) -> int:    # Recebe os números de linhas totais, válidas, com aviso e inválidas
+# --- BLOCO 1: CONEXÃO -------------------------------------------------------------------------
+def criar_engine() -> Engine:
+    """Abre a "porta" de conexão. pool_pre_ping testa a conexão antes de usar (o banco pode ter caído)."""
+    return create_engine(database_url(), pool_pre_ping=True, pool_size=3, max_overflow=2, pool_recycle=300)
+
+
+def agora_utc() -> datetime:
+    """Data/hora atual em UTC, sem fuso (TIMESTAMP do PostgreSQL)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# --- BLOCO 2: ESTRUTURA DAS TABELAS -----------------------------------------------------------
+# CREATE TABLE IF NOT EXISTS: pode rodar várias vezes sem apagar nada.
+_DDL = [
+    """CREATE TABLE IF NOT EXISTS upload_lote (
+           id               BIGSERIAL PRIMARY KEY,
+           arquivo_nome     VARCHAR(255),
+           enviado_em       TIMESTAMP NOT NULL,
+           status           VARCHAR(20) NOT NULL,
+           total_linhas     INTEGER,
+           linhas_validas   INTEGER,
+           linhas_invalidas INTEGER,
+           linhas_com_aviso INTEGER,
+           mensagem         VARCHAR(500)
+       )""",
+    "CREATE TABLE IF NOT EXISTS consultor (id BIGSERIAL PRIMARY KEY, nome VARCHAR(120) NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS segmento  (id BIGSERIAL PRIMARY KEY, nome VARCHAR(40)  NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS servico   (id BIGSERIAL PRIMARY KEY, nome VARCHAR(120) NOT NULL UNIQUE)",
+    """CREATE TABLE IF NOT EXISTS cliente (
+           id                BIGSERIAL PRIMARY KEY,
+           lote_id           BIGINT REFERENCES upload_lote(id) ON DELETE CASCADE,
+           codigo_cti        VARCHAR(60) NOT NULL,
+           nome              VARCHAR(255),
+           consultor_id      BIGINT REFERENCES consultor(id),
+           segmento_id       BIGINT REFERENCES segmento(id),
+           nivel             VARCHAR(10),
+           faturamento_anual NUMERIC(15, 2),
+           cidade            VARCHAR(120),
+           uf                VARCHAR(2),
+           data_contratacao  DATE
+       )""",
+    # Bancos criados por versões antigas: acrescenta a coluna que faltava.
+    "ALTER TABLE cliente ADD COLUMN IF NOT EXISTS data_contratacao DATE",
+    # Versões antigas tinham nivel com 1 caractere; "Bronze/Prata/Ouro" precisam de mais.
+    """DO $$ BEGIN
+           IF (SELECT character_maximum_length FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'cliente' AND column_name = 'nivel') < 10 THEN
+               ALTER TABLE cliente ALTER COLUMN nivel TYPE VARCHAR(10);
+           END IF;
+       END $$""",
+    "CREATE INDEX IF NOT EXISTS idx_cliente_lote ON cliente(lote_id)",
+    """CREATE TABLE IF NOT EXISTS contrato (
+           id               BIGSERIAL PRIMARY KEY,
+           cliente_id       BIGINT NOT NULL REFERENCES cliente(id) ON DELETE CASCADE,
+           servico_id       BIGINT NOT NULL REFERENCES servico(id),
+           data_contratacao DATE
+       )""",
+    "CREATE INDEX IF NOT EXISTS idx_contrato_cliente ON contrato(cliente_id)",
+    """CREATE TABLE IF NOT EXISTS estatistica_lote (
+           id        BIGSERIAL PRIMARY KEY,
+           lote_id   BIGINT NOT NULL REFERENCES upload_lote(id) ON DELETE CASCADE,
+           gerado_em TIMESTAMP NOT NULL,
+           resultado JSONB NOT NULL
+       )""",
+    "CREATE INDEX IF NOT EXISTS idx_estatistica_lote ON estatistica_lote(lote_id)",
+]
+
+
+def criar_tabelas(engine: Engine) -> None:
+    """Garante que todas as tabelas existem (roda ao ligar a API)."""
+    with engine.begin() as conn:
+        for comando in _DDL:
+            conn.execute(text(comando))
+    log.info("Tabelas do ETL verificadas.")
+
+
+# --- BLOCO 3: LOTE DE UPLOAD ------------------------------------------------------------------
+def criar_lote(engine: Engine, arquivo_nome: str, recebidas: int,
+               invalidas: int, validas: int, com_aviso: int) -> int:
     """Cria a linha em upload_lote com status PROCESSANDO e devolve o id novo."""
-    with engine.begin() as conn:                                      # Abre uma transação (salva tudo de vez ou cancela se der erro ao sair do bloco)
-        return conn.execute(                                          # Executa o comando SQL de inserção e já pede o ID gerado para este lote
-            text("INSERT INTO upload_lote (arquivo_nome, enviado_em, status, total_linhas, "  # Colunas da tabela de lotes
-                 "linhas_validas, linhas_invalidas, linhas_com_aviso, mensagem) "             # (continuação das colunas)
-                 "VALUES (:a, :e, 'PROCESSANDO', :t, :v, :i, :c, 'ETL em andamento...') RETURNING id"),  # Define status inicial como PROCESSANDO
-            {"a": arquivo_nome[:255], "e": agora_utc(), "t": recebidas,   # Passa os valores: nome do arquivo, hora UTC e total recebido
-             "v": validas, "i": invalidas, "c": com_aviso}              # Passa as contagens e retorna o ID único criado
-        ).scalar_one()                                                # Pega apenas o número do ID gerado pelo banco e o devolve
-
-def marcar_erro(engine: Engine, lote_id: int, mensagem: str) -> None:         # marcar_erro: atualiza o status do lote para 'ERRO' se algo der errado
-    with engine.begin() as conn:                                      # Abre uma transação no banco de dados
-        conn.execute(text("UPDATE upload_lote SET status = 'ERRO', mensagem = :m WHERE id = :id"),  # Altera o status para ERRO e salva o motivo
-                     {"id": lote_id, "m": mensagem[:480]})              # Limita a mensagem de erro a 480 caracteres para caber na coluna
+    with engine.begin() as conn:
+        return conn.execute(
+            text("INSERT INTO upload_lote (arquivo_nome, enviado_em, status, total_linhas, "
+                 "linhas_validas, linhas_invalidas, linhas_com_aviso, mensagem) "
+                 "VALUES (:a, :e, 'PROCESSANDO', :t, :v, :i, :c, 'ETL em andamento...') RETURNING id"),
+            {"a": (arquivo_nome or "planilha")[:255], "e": agora_utc(), "t": recebidas,
+             "v": validas, "i": invalidas, "c": com_aviso},
+        ).scalar_one()
 
 
-# --- BLOCO 4: GRAVAÇÃO DOS DADOS TRATADOS (CARGA COMPLETA) ---
-# Limpa dados antigos do lote, gerencia chaves estrangeiras com cache e grava clientes, contratos e estatísticas em JSON.
-def gravar_resultado(engine: Engine, lote_id: int, tratado: pd.DataFrame, payload: dict, rejeitadas_etl: int) -> None:  # gravar_resultado: salva tudo no Azure
-    """Grava tudo em uma única transação: ou o lote inteiro é processado, ou nada muda."""
-    with engine.begin() as conn:                                      # Uma transação só: ou grava tudo com sucesso ou desfaz tudo se houver falha
-        # Passo 4.1: Limpeza prévia para evitar duplicidade em caso de reprocessamento do mesmo lote
-        conn.execute(text("DELETE FROM cliente WHERE lote_id = :l"), {"l": lote_id})       # Apaga clientes antigos do lote (contratos somem em cascata)
-        conn.execute(text("DELETE FROM estatistica_lote WHERE lote_id = :l"), {"l": lote_id})  # Apaga estatísticas antigas vinculadas a este lote
+def marcar_erro(engine: Engine, lote_id: int, mensagem: str) -> None:
+    """Marca o lote como ERRO e guarda o motivo (limitado ao tamanho da coluna)."""
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE upload_lote SET status = 'ERRO', mensagem = :m WHERE id = :id"),
+                     {"id": lote_id, "m": mensagem[:480]})
 
-        # Dicionários de cache para evitar consultas repetidas ao banco e ganhar desempenho
-        consultores: dict[str, int] = {}                              # Cache: guarda o nome do consultor e o ID correspondente no banco
-        segmentos: dict[str, int] = {}                                # Cache: guarda o nome do segmento e o ID correspondente no banco
-        servicos: dict[str, int] = {}                                 # Cache: guarda o nome do serviço e o ID correspondente no banco
 
-        # Função auxiliar interna para buscar ou cadastrar consultores, segmentos e serviços
-        def id_de(tabela: str, nome: str, cache: dict[str, int]) -> int:            # id_de: encontra ou cria um item e devolve seu ID numérico
-            if nome not in cache:                                     # Se o nome ainda não estiver guardado no cache...
-                conn.execute(text(f"INSERT INTO {tabela} (nome) VALUES (:n) ON CONFLICT (nome) DO NOTHING"), {"n": nome})  # Insere no banco (ignora se já existir)
-                cache[nome] = conn.execute(text(f"SELECT id FROM {tabela} WHERE nome = :n"), {"n": nome}).scalar_one()   # Busca o ID gerado e guarda no cache
-            return cache[nome]                                        # Retorna o ID correto para ser usado na tabela principal
+# --- BLOCO 4: GRAVAÇÃO DOS DADOS TRATADOS -----------------------------------------------------
+def gravar_resultado(engine: Engine, lote_id: int, tratado: pd.DataFrame, payload: dict, rejeitadas_etl: int) -> None:
+    """Grava tudo em uma única transação: ou o lote inteiro é gravado, ou nada muda."""
+    with engine.begin() as conn:
+        # 4.1 Limpa dados antigos do mesmo lote (caso seja reprocessado)
+        conn.execute(text("DELETE FROM cliente WHERE lote_id = :l"), {"l": lote_id})
+        conn.execute(text("DELETE FROM estatistica_lote WHERE lote_id = :l"), {"l": lote_id})
 
-        # Passo 4.2: Inserção dos dados de cada cliente limpo
-        for r in tratado.itertuples(index=False):                     # Percorre linha por linha da tabela de dados limpos (DataFrame)
-            cliente_id = conn.execute(text("""                        # Insere o cliente e já captura o ID gerado para ele
-                INSERT INTO cliente (lote_id, codigo_cti, nome, consultor_id, segmento_id, nivel, faturamento_anual, cidade, uf)
-                VALUES (:lote, :codigo, :nome, :consultor, :segmento, :nivel, :fat, :cidade, :uf)
-                RETURNING id
-            """), {
-                "lote": lote_id, "codigo": r.codigo_cliente[:60], "nome": r.nome_cliente[:255],  # Código e nome limitados ao tamanho máximo das colunas
-                "consultor": id_de("consultor", r.consultor[:120], consultores),    # Converte o nome do consultor em ID numérico
-                "segmento": id_de("segmento", r.segmento[:40], segmentos),          # Converte o nome do segmento em ID numérico
-                "nivel": r.nivel_cliente, "fat": round(float(r.faturamento_anual), 2),  # Nível do cliente e faturamento arredondado com 2 casas decimais
-                "cidade": r.cidade[:120] if isinstance(r.cidade, str) else None,    # Salva a cidade se for texto válido, senão salva como nulo (None)
-                "uf": r.uf if isinstance(r.uf, str) else None,                  # Salva a UF se for texto válido, senão salva como nulo (None)
-            }).scalar_one()                                           # Fim do comando de inserção do cliente; captura o ID gerado
+        # Caches: evitam consultar o banco de novo para o mesmo nome
+        consultores: dict[str, int] = {}
+        segmentos: dict[str, int] = {}
+        servicos: dict[str, int] = {}
 
-            # Passo 4.3: Inserção dos contratos associados ao cliente
-            for nome_servico in r.servicos:                           # Para cada serviço que o cliente contratado possui...
-                conn.execute(text("""
-                    INSERT INTO contrato (cliente_id, servico_id, data_contratacao) VALUES (:c, :s, :d)
-                """), {"c": cliente_id, "s": id_de("servico", nome_servico[:120], servicos),  # Vincula o ID do cliente e o ID do serviço
-                       "d": r.data_contratacao.date()})               # Salva apenas a data da contratação (sem horário)
+        def id_de(tabela: str, nome: str, cache: dict[str, int]) -> int:
+            """Encontra (ou cria) consultor/segmento/serviço e devolve o id. 'tabela' é sempre um nome fixo do código."""
+            if nome not in cache:
+                conn.execute(text(f"INSERT INTO {tabela} (nome) VALUES (:n) ON CONFLICT (nome) DO NOTHING"), {"n": nome})
+                cache[nome] = conn.execute(text(f"SELECT id FROM {tabela} WHERE nome = :n"), {"n": nome}).scalar_one()
+            return cache[nome]
 
-        # Passo 4.4: Salvamento das estatísticas consolidadas em formato JSON
-        conn.execute(text("INSERT INTO estatistica_lote (lote_id, gerado_em, resultado) VALUES (:l, :g, :r)"),  # Grava o resumo analítico completo
-                     {"l": lote_id, "g": agora_utc(), "r": json.dumps(payload, ensure_ascii=False)})  # Converte o dicionário de payload em texto JSON sem corromper acentos
+        sql_cliente = text("""
+            INSERT INTO cliente (lote_id, codigo_cti, nome, consultor_id, segmento_id, nivel,
+                                 faturamento_anual, cidade, uf, data_contratacao)
+            VALUES (:lote, :codigo, :nome, :consultor, :segmento, :nivel, :fat, :cidade, :uf, :data)
+            RETURNING id
+        """)
+        sql_contrato = text("INSERT INTO contrato (cliente_id, servico_id, data_contratacao) VALUES (:c, :s, :d)")
 
-        # Passo 4.5: Atualização final do status do lote para sucesso
-        mensagem = f"ETL concluído: {len(tratado)} clientes tratados"  # Mensagem base de sucesso com a quantidade de clientes processados
-        if rejeitadas_etl:                                            # Se houve alguma linha rejeitada durante a etapa de limpeza/ETL...
-            mensagem += f", {rejeitadas_etl} linhas recusadas na limpeza"  # Adiciona a quantidade de linhas rejeitadas no texto
-        conn.execute(text("UPDATE upload_lote SET status = 'PROCESSADO', mensagem = :m WHERE id = :id"),  # Atualiza o status do lote para PROCESSADO
-                     {"id": lote_id, "m": mensagem + "."})            # Salva a mensagem final detalhada no banco
+        # 4.2 Um cliente por linha tratada, com seus contratos
+        for r in tratado.itertuples(index=False):
+            data = r.data_contratacao.date() if pd.notna(r.data_contratacao) else None
+            cliente_id = conn.execute(sql_cliente, {
+                "lote": lote_id,
+                "codigo": str(r.codigo_cliente)[:60],
+                "nome": str(r.nome_cliente)[:255],
+                "consultor": id_de("consultor", str(r.consultor)[:120], consultores),
+                "segmento": id_de("segmento", str(r.segmento)[:40], segmentos),
+                "nivel": r.nivel_cliente,
+                "fat": round(float(r.faturamento_anual), 2),
+                "cidade": r.cidade[:120] if isinstance(r.cidade, str) else None,
+                "uf": r.uf if isinstance(r.uf, str) else None,
+                "data": data,
+            }).scalar_one()
 
-    # Passo 4.6: Registro final no terminal do servidor
-    log.info("Lote %s gravado: %s clientes, %s consultores, %s segmentos, %s serviços",          # Escreve um log de sucesso informando as contagens finais
-             lote_id, len(tratado), len(consultores), len(segmentos), len(servicos))            # Mostra quantos registros foram salvos de cada tipo
+            for nome_servico in r.servicos:
+                conn.execute(sql_contrato, {"c": cliente_id, "s": id_de("servico", nome_servico[:120], servicos), "d": data})
+
+        # 4.3 Estatísticas do lote (o JSON que o dashboard mostra)
+        conn.execute(text("INSERT INTO estatistica_lote (lote_id, gerado_em, resultado) VALUES (:l, :g, :r)"),
+                     {"l": lote_id, "g": agora_utc(), "r": json.dumps(payload, ensure_ascii=False)})
+
+        # 4.4 Lote concluído
+        mensagem = f"ETL concluído: {len(tratado)} clientes tratados"
+        if rejeitadas_etl:
+            mensagem += f", {rejeitadas_etl} linhas recusadas na limpeza"
+        conn.execute(text("UPDATE upload_lote SET status = 'PROCESSADO', mensagem = :m WHERE id = :id"),
+                     {"id": lote_id, "m": mensagem + "."})
+
+    log.info("Lote %s gravado: %s clientes, %s consultores, %s segmentos, %s serviços",
+             lote_id, len(tratado), len(consultores), len(segmentos), len(servicos))

@@ -1,0 +1,85 @@
+# Blueprint do Render: cria serviço Python, API Java e o site Vue de uma vez.
+# Render > New > Blueprint > escolha este repositório. Veja DEPLOY.md.
+# O banco fica no Neon (fora do Render): preencha as variáveis DB_* no painel.
+
+services:
+  # ---------- ETL em Python (FastAPI) ----------
+  - type: web
+    name: cti-etl
+    runtime: python
+    plan: free
+    rootDir: CienciaD
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /saude
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: DB_HOST          # ex.: ep-xxxx-pooler.c-8.us-east-2.aws.neon.tech
+        sync: false
+      - key: DB_NAME
+        value: neondb
+      - key: DB_USER
+        value: neondb_owner
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_SSLMODE
+        value: require
+      - key: ETL_API_KEY
+        generateValue: true
+
+  # ---------- API Java (Spring Boot, via Docker) ----------
+  - type: web
+    name: cti-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend-java/Dockerfile
+    dockerContext: ./backend-java
+    buildFilter:
+      paths:
+        - backend-java/**
+    healthCheckPath: /api/saude
+    envVars:
+      - key: DB_URL           # ex.: jdbc:postgresql://ep-xxxx-pooler...neon.tech/neondb?sslmode=require&channel_binding=require
+        sync: false
+      - key: DB_USER
+        value: neondb_owner
+      - key: DB_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ETL_KEY
+        fromService:
+          type: web
+          name: cti-etl
+          envVarKey: ETL_API_KEY
+      - key: ETL_URL          # ex.: https://cti-etl.onrender.com/etl
+        sync: false
+      - key: CORS_ORIGEM      # ex.: https://cti-web.onrender.com
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_SENHA
+        sync: false
+
+  # ---------- Frontend Vue (site estático) ----------
+  - type: web
+    name: cti-web
+    runtime: static
+    rootDir: FrontEnd
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      # SPA: qualquer rota (/dashboard, /login...) devolve o index.html
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VITE_API_URL     # ex.: https://cti-api.onrender.com
+        sync: false
