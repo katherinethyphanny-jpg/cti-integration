@@ -1,6 +1,7 @@
 package br.com.datapulse.ctiinsights.service;
 
 import br.com.datapulse.ctiinsights.dto.UsuarioResponse;
+import br.com.datapulse.ctiinsights.model.Perfil;
 import br.com.datapulse.ctiinsights.model.StatusCadastro;
 import br.com.datapulse.ctiinsights.model.Usuario;
 import br.com.datapulse.ctiinsights.repository.UsuarioRepository;
@@ -18,9 +19,10 @@ public class AdminService {
 
     private final UsuarioRepository usuarioRepository;
 
+    /** Pendentes, do mais antigo para o mais novo. */
     @Transactional(readOnly = true)
     public List<UsuarioResponse> listarPendentes() {
-        return usuarioRepository.findByStatus(StatusCadastro.PENDENTE)
+        return usuarioRepository.findByStatusOrderByCriadoEmAsc(StatusCadastro.PENDENTE)
                 .stream().map(UsuarioResponse::de).toList();
     }
 
@@ -37,6 +39,10 @@ public class AdminService {
     private UsuarioResponse alterarStatus(Long id, StatusCadastro novoStatus) {
         Usuario usuario = usuarioRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuário não encontrado"));
+        if (usuario.getPerfil() == Perfil.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Não é possível alterar o status de um administrador");
+        }
         usuario.setStatus(novoStatus);
         return UsuarioResponse.de(usuario);
     }

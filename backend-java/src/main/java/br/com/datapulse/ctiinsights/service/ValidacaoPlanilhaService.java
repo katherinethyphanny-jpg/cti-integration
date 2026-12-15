@@ -25,10 +25,13 @@ public class ValidacaoPlanilhaService {
             "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI",
             "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO");
 
-    private static final Set<String> NIVEIS = Set.of("A", "B", "C");
+    /** Níveis aceitos: A/B/C ou Bronze/Prata/Ouro (chave em minúsculo -> forma padronizada). */
+    private static final Map<String, String> NIVEIS = Map.of(
+            "a", "A", "b", "B", "c", "C",
+            "bronze", "Bronze", "prata", "Prata", "ouro", "Ouro");
 
     private static final DateTimeFormatter DATA_BR =
-            DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT);
+            DateTimeFormatter.ofPattern("d/M/uuuu").withResolverStyle(ResolverStyle.STRICT);
 
     private final Validator validator;
 
@@ -36,6 +39,7 @@ public class ValidacaoPlanilhaService {
         List<ProblemaDTO> problemas = new ArrayList<>();
         List<LinhaPlanilhaDTO> validos = new ArrayList<>();
         Set<Integer> linhasComProblema = new HashSet<>();
+        Map<String, Integer> codigosVistos = new HashMap<>();
         int total = 0;
 
         for (int i = 0; i < entrada.size(); i++) {
@@ -59,6 +63,7 @@ public class ValidacaoPlanilhaService {
             validarData(linha, numeroLinha, daLinha);
             validarFaturamento(linha, numeroLinha, daLinha);
             validarUf(linha, numeroLinha, daLinha);
+            validarDuplicado(linha, numeroLinha, daLinha, codigosVistos);
 
             if (daLinha.isEmpty()) {
                 validos.add(linha);
@@ -76,8 +81,13 @@ public class ValidacaoPlanilhaService {
 
     private void validarNivel(LinhaPlanilhaDTO l, int n, List<ProblemaDTO> out) {
         String nivel = l.getNivelCliente();
-        if (preenchido(nivel) && !NIVEIS.contains(nivel)) {
-            out.add(new ProblemaDTO(n, "nivel_cliente", nivel, "Nível inválido.", "Use A, B ou C."));
+        if (!preenchido(nivel)) return;
+        String padrao = NIVEIS.get(nivel.toLowerCase(Locale.ROOT));
+        if (padrao == null) {
+            out.add(new ProblemaDTO(n, "nivel_cliente", nivel, "Nível inválido.",
+                    "Use A, B ou C (ou Bronze, Prata ou Ouro)."));
+        } else {
+            l.setNivelCliente(padrao);
         }
     }
 
@@ -117,21 +127,32 @@ public class ValidacaoPlanilhaService {
         }
     }
 
+    private void validarDuplicado(LinhaPlanilhaDTO l, int n, List<ProblemaDTO> out, Map<String, Integer> vistos) {
+        String codigo = l.getCodigoCliente();
+        if (!preenchido(codigo)) return;
+        Integer primeira = vistos.putIfAbsent(codigo.toUpperCase(Locale.ROOT), n);
+        if (primeira != null) {
+            out.add(new ProblemaDTO(n, "codigo_cliente", codigo,
+                    "Código de cliente duplicado (já aparece na linha " + primeira + ").",
+                    "Remova a linha repetida ou corrija o código."));
+        }
+    }
+
     // ---------- utilitários ----------
 
-    /** Remove espaços e padroniza nível e UF em maiúsculo. */
+    /** Remove espaços e padroniza a UF em maiúsculo. */
     private LinhaPlanilhaDTO padronizar(LinhaPlanilhaDTO o) {
         LinhaPlanilhaDTO l = new LinhaPlanilhaDTO();
         l.setConsultor(limpar(o.getConsultor()));
         l.setCodigoCliente(limpar(o.getCodigoCliente()));
         l.setNomeCliente(limpar(o.getNomeCliente()));
         l.setSegmento(limpar(o.getSegmento()));
-        l.setNivelCliente(limpar(o.getNivelCliente()).toUpperCase());
+        l.setNivelCliente(limpar(o.getNivelCliente()));
         l.setDataContratacao(limpar(o.getDataContratacao()));
         l.setServicosContratados(limpar(o.getServicosContratados()));
         l.setFaturamentoAnual(limpar(o.getFaturamentoAnual()));
         l.setCidade(limpar(o.getCidade()));
-        l.setUf(limpar(o.getUf()).toUpperCase());
+        l.setUf(limpar(o.getUf()).toUpperCase(Locale.ROOT));
         return l;
     }
 
@@ -148,36 +169,47 @@ public class ValidacaoPlanilhaService {
     }
 
     private String limpar(String s) {
-        return s == null ? "" : s.trim();
+        return s == null ? "" : s.trim().replaceAll("\\s+", " ");
     }
 
     private String paraSnakeCase(String propriedade) {
-        return propriedade.replaceAll("([A-Z])", "_$1").toLowerCase();
+        return propriedade.replaceAll("([A-Z])", "_$1").toLowerCase(Locale.ROOT);
     }
 
     /** Aceita DD/MM/AAAA e AAAA-MM-DD; datas inexistentes (30/02) são recusadas. */
-    private LocalDate lerData(String texto) {
+    static LocalDate lerData(String texto) {
+        String t = texto.trim();
         try {
-            return LocalDate.parse(texto, DATA_BR);
+            return LocalDate.parse(t, DATA_BR);
         } catch (DateTimeParseException ignorada) {
-            // tenta o formato ISO
+            // tenta o formato ISO (aceita também "2026-03-15T00:00:00")
         }
         try {
-            return LocalDate.parse(texto);
+            return LocalDate.parse(t.length() > 10 && t.charAt(10) == 'T' ? t.substring(0, 10) : t);
         } catch (DateTimeParseException e) {
             return null;
         }
     }
 
-    /** Aceita "R$ 1.234,56", "1234,56" e "1234.56". */
-    private BigDecimal lerValor(String texto) {
-        String limpo = texto.replace("R$", "").replaceAll("\\s", "");
-        if (limpo.isEmpty()) return null;
-        String normalizado = limpo.contains(",")
-                ? limpo.replace(".", "").replace(",", ".")
-                : limpo;
+    /** Aceita "R$ 1.234,56", "1234,56", "1234.56", "1.850.000" e "1,850,000.50". */
+    static BigDecimal lerValor(String texto) {
+        String t = texto.replaceAll("(?i)R\\$", "").replaceAll("\\s", "");
+        if (!t.matches("-?[0-9.,]+")) return null;
+
+        boolean temPonto = t.contains(".");
+        boolean temVirgula = t.contains(",");
+        if (temPonto && temVirgula) {
+            // o último separador é o decimal
+            t = t.lastIndexOf(',') > t.lastIndexOf('.')
+                    ? t.replace(".", "").replace(",", ".")
+                    : t.replace(",", "");
+        } else if (temVirgula) {
+            t = t.indexOf(',') != t.lastIndexOf(',') ? t.replace(",", "") : t.replace(",", ".");
+        } else if (temPonto && t.matches("-?\\d{1,3}(\\.\\d{3})+")) {
+            t = t.replace(".", ""); // 1.850.000 = separador de milhar
+        }
         try {
-            return new BigDecimal(normalizado);
+            return new BigDecimal(t);
         } catch (NumberFormatException e) {
             return null;
         }

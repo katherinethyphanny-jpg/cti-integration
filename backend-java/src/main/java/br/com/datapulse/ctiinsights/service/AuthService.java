@@ -56,6 +56,7 @@ public class AuthService {
 
         String token = jwtService.gerarToken(usuario);
         return new LoginResponse(token, "Bearer", usuario.getId(), usuario.getNome(),
-                usuario.getEmail(), usuario.getPerfil().name());
+                usuario.getEmail(), usuario.getPerfil().name(),
+                System.currentTimeMillis() + jwtService.getExpiracaoMs());
     }
 }

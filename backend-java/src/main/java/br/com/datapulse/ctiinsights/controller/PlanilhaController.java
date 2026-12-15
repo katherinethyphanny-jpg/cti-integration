@@ -1,8 +1,6 @@
 package br.com.datapulse.ctiinsights.controller;
 
-import br.com.datapulse.ctiinsights.dto.LinhaPlanilhaDTO;
-import br.com.datapulse.ctiinsights.dto.ResultadoImportacaoDTO;
-import br.com.datapulse.ctiinsights.dto.ResultadoValidacaoDTO;
+import br.com.datapulse.ctiinsights.dto.*;
 import br.com.datapulse.ctiinsights.service.EtlService;
 import br.com.datapulse.ctiinsights.service.ValidacaoPlanilhaService;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +15,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class PlanilhaController {
 
+    private static final int MAX_LINHAS = 20_000;
+
     private final ValidacaoPlanilhaService validacaoService;
     private final EtlService etlService;
 
@@ -29,21 +29,34 @@ public class PlanilhaController {
 
     /** Etapa "confirmar": valida de novo e envia só as linhas válidas ao Python. */
     @PostMapping("/confirmar")
-    public ResultadoImportacaoDTO confirmar(@RequestBody List<LinhaPlanilhaDTO> linhas) {
-        exigirLinhas(linhas);
-        ResultadoValidacaoDTO resultado = validacaoService.validar(linhas);
+    public ResultadoImportacaoDTO confirmar(@RequestBody ImportacaoRequest req) {
+        exigirLinhas(req.linhas());
+        ResultadoValidacaoDTO resultado = validacaoService.validar(req.linhas());
 
-        int enviadas = 0;
-        if (!resultado.dadosValidos().isEmpty()) {
-            etlService.enviar(resultado.dadosValidos());
-            enviadas = resultado.dadosValidos().size();
+        if (resultado.dadosValidos().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
+                    "Nenhuma linha válida para importar. Corrija a planilha e tente novamente.");
         }
-        return new ResultadoImportacaoDTO(enviadas, resultado);
+
+        String arquivo = req.arquivoNome() == null || req.arquivoNome().isBlank() ? "planilha" : req.arquivoNome();
+        EtlRespostaDTO etl = etlService.enviar(new EtlPedidoDTO(
+                arquivo,
+                resultado.totalRegistros(),
+                resultado.linhasComProblema(),
+                0,
+                resultado.dadosValidos()));
+
+        return new ResultadoImportacaoDTO(resultado.dadosValidos().size(),
+                etl.loteId(), etl.clientes(), etl.rejeitadas(), resultado);
     }
 
     private void exigirLinhas(List<LinhaPlanilhaDTO> linhas) {
         if (linhas == null || linhas.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A planilha não contém linhas");
+        }
+        if (linhas.size() > MAX_LINHAS) {
+            throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE,
+                    "A planilha tem mais de " + MAX_LINHAS + " linhas. Divida o arquivo.");
         }
     }
 }

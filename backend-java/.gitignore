@@ -1,2 +1,6 @@
+target/
 .env
 venv
+*.log
+.idea/
+*.iml

@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.Optional;
 
 @Service
 public class JwtService {
@@ -20,6 +21,9 @@ public class JwtService {
 
     public JwtService(@Value("${jwt.secret}") String secret,
                       @Value("${jwt.expiration-ms}") long expiracaoMs) {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("JWT_SECRET precisa ter pelo menos 32 caracteres");
+        }
         this.chave = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.expiracaoMs = expiracaoMs;
     }
@@ -36,25 +40,17 @@ public class JwtService {
                 .compact();
     }
 
-    public boolean valido(String token) {
+    public long getExpiracaoMs() {
+        return expiracaoMs;
+    }
+
+    /** Devolve as informações do token, ou vazio se ele for inválido ou estiver expirado. */
+    public Optional<Claims> ler(String token) {
         try {
-            lerClaims(token);
-            return true;
+            return Optional.of(Jwts.parser().verifyWith(chave).build()
+                    .parseSignedClaims(token).getPayload());
         } catch (JwtException | IllegalArgumentException e) {
-            return false;
+            return Optional.empty();
         }
-    }
-
-    public String extrairEmail(String token) {
-        return lerClaims(token).getSubject();
-    }
-
-    public String extrairPerfil(String token) {
-        return lerClaims(token).get("perfil", String.class);
-    }
-
-    private Claims lerClaims(String token) {
-        return Jwts.parser().verifyWith(chave).build()
-                .parseSignedClaims(token).getPayload();
     }
 }
